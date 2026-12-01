@@ -1,12 +1,12 @@
 package com.urlshortener.dto;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record ClickStatsResponse(
         String shortCode,
         String longUrl,
         Long clicks,
-        LocalDateTime expirationTime,
+        Instant expirationTime,
         boolean expired
 ) {
 }

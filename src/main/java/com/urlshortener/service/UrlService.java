@@ -1,13 +1,15 @@
 package com.urlshortener.service;
 
-import com.urlshortener.dto.CreateUrlRequest;
 import com.urlshortener.dto.ClickStatsResponse;
+import com.urlshortener.dto.CreateUrlRequest;
 import com.urlshortener.dto.UrlResponse;
 import com.urlshortener.entity.Url;
 import com.urlshortener.exception.ApiException;
 import com.urlshortener.repository.UrlRepository;
 import com.urlshortener.util.ShortUrlParser;
+import com.urlshortener.util.UrlNormalizer;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,9 +17,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.security.SecureRandom;
-import java.time.LocalDateTime;
-import java.util.Locale;
+import java.time.Instant;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class UrlService {
@@ -26,6 +29,13 @@ public class UrlService {
             "23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ".toCharArray();
     private static final int CODE_LENGTH = 7;
     private static final int MAX_GENERATION_ATTEMPTS = 10;
+
+    private static final Pattern SHORT_LINK_PATH = Pattern.compile(
+            "^/(?:api/urls/)?r/([A-Za-z0-9-]{1,20})/?$"
+    );
+    private static final Pattern API_SHORT_LINK_PATH = Pattern.compile(
+            "^/api/urls/([A-Za-z0-9-]{1,20})/?$"
+    );
 
     private final UrlRepository urlRepository;
     private final SecureRandom random = new SecureRandom();
@@ -36,10 +46,10 @@ public class UrlService {
 
     @Transactional
     public CreateResult createShortUrl(CreateUrlRequest request) {
-        String longUrl = normalizeLongUrl(request.longUrl());
-        LocalDateTime expirationTime = request.expirationTime();
+        String longUrl = normalize(request.longUrl());
+        Instant expirationTime = request.expirationTime();
 
-        if (expirationTime != null && expirationTime.isBefore(LocalDateTime.now())) {
+        if (expirationTime != null && !expirationTime.isAfter(Instant.now())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Expiration must be in the future.");
         }
 
@@ -50,7 +60,7 @@ public class UrlService {
             );
         }
 
-        Optional<Url> existing = urlRepository.findFirstByLongUrl(longUrl);
+        Optional<Url> existing = findActiveLink(longUrl);
         if (existing.isPresent()) {
             return new CreateResult(toResponse(existing.get()), false);
         }
@@ -83,9 +93,16 @@ public class UrlService {
             Url saved = urlRepository.save(url);
             return new CreateResult(toResponse(saved), true);
         } catch (DataIntegrityViolationException exception) {
-            Optional<Url> duplicate = urlRepository.findFirstByLongUrl(longUrl);
+            Optional<Url> duplicate = findActiveLink(longUrl);
             if (duplicate.isPresent()) {
                 return new CreateResult(toResponse(duplicate.get()), false);
+            }
+
+            if (requestedCode.isEmpty()) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "Could not allocate a unique short code. Please try again."
+                );
             }
 
             throw new ApiException(
@@ -158,6 +175,13 @@ public class UrlService {
         return builder.toString();
     }
 
+    private Optional<Url> findActiveLink(String longUrl) {
+        return urlRepository
+                .findActiveByLongUrl(longUrl, Instant.now(), PageRequest.of(0, 1))
+                .stream()
+                .findFirst();
+    }
+
     private Url findByShortUrl(String shortUrl) {
         return urlRepository.findByShortUrl(shortUrl)
                 .orElseThrow(() -> new ApiException(
@@ -168,7 +192,7 @@ public class UrlService {
 
     private boolean isExpired(Url url) {
         return url.getExpirationTime() != null
-                && url.getExpirationTime().isBefore(LocalDateTime.now());
+                && url.getExpirationTime().isBefore(Instant.now());
     }
 
     private UrlResponse toResponse(Url url) {
@@ -182,52 +206,35 @@ public class UrlService {
         );
     }
 
-    private boolean isExistingShortLink(String longUrl) {
-        return ShortUrlParser.extractCode(longUrl)
-                .filter(code -> !code.equals(longUrl))
-                .map(urlRepository::existsByShortUrl)
-                .orElse(false);
+    private String normalize(String value) {
+        try {
+            return UrlNormalizer.normalize(value);
+        } catch (IllegalArgumentException exception) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, exception.getMessage());
+        }
     }
 
-    private String normalizeLongUrl(String value) {
-        String trimmed = value.trim();
-
+    private boolean isExistingShortLink(String longUrl) {
         try {
-            URI uri = new URI(trimmed);
-            String scheme = uri.getScheme();
-            String host = uri.getHost();
+            URI uri = new URI(longUrl);
+            String path = uri.getPath();
 
-            if (scheme == null || host == null) {
-                return trimmed;
+            if (path == null || path.isEmpty()) {
+                return false;
             }
 
-            StringBuilder normalized = new StringBuilder(scheme.toLowerCase(Locale.ROOT))
-                    .append("://");
-
-            if (uri.getRawUserInfo() != null) {
-                normalized.append(uri.getRawUserInfo()).append('@');
+            Matcher matcher = SHORT_LINK_PATH.matcher(path);
+            if (!matcher.matches()) {
+                matcher = API_SHORT_LINK_PATH.matcher(path);
+                if (!matcher.matches()) {
+                    return false;
+                }
             }
 
-            normalized.append(host.toLowerCase(Locale.ROOT));
-
-            if (uri.getPort() != -1) {
-                normalized.append(':').append(uri.getPort());
-            }
-
-            String path = uri.getRawPath();
-            normalized.append(path == null || path.isEmpty() ? "/" : path);
-
-            if (uri.getRawQuery() != null) {
-                normalized.append('?').append(uri.getRawQuery());
-            }
-
-            if (uri.getRawFragment() != null) {
-                normalized.append('#').append(uri.getRawFragment());
-            }
-
-            return normalized.toString();
+            String code = matcher.group(1);
+            return !code.equals(longUrl) && urlRepository.existsByShortUrl(code);
         } catch (URISyntaxException exception) {
-            return trimmed;
+            return false;
         }
     }
 

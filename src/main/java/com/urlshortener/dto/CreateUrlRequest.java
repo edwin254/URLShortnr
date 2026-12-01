@@ -5,16 +5,12 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record CreateUrlRequest(
 
         @NotBlank(message = "Enter a URL to shorten.")
         @Size(max = 2048, message = "URL must be 2,048 characters or fewer.")
-        @Pattern(
-                regexp = "^https?://\\S+$",
-                message = "Enter a complete http:// or https:// URL."
-        )
         String longUrl,
 
         @Pattern(
@@ -24,6 +20,6 @@ public record CreateUrlRequest(
         String customShortCode,
 
         @Future(message = "Expiration must be in the future.")
-        LocalDateTime expirationTime
+        Instant expirationTime
 ) {
 }

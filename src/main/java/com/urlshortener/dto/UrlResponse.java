@@ -1,13 +1,13 @@
 package com.urlshortener.dto;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record UrlResponse(
         Long id,
         String longUrl,
         String shortUrl,
         Long noOfClicks,
-        LocalDateTime expirationTime,
+        Instant expirationTime,
         boolean expired
 ) {
 }

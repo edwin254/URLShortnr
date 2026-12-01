@@ -12,7 +12,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Entity
 @Table(name = "urls")
@@ -38,5 +38,5 @@ public class Url {
     private Long noOfClicks = 0L;
 
     @Column(name = "expiration_time")
-    private LocalDateTime expirationTime;
+    private Instant expirationTime;
 }
