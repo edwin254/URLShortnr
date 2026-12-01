@@ -9,6 +9,8 @@ import com.urlshortener.repository.UrlRepository;
 import com.urlshortener.util.ShortUrlParser;
 import com.urlshortener.util.UrlNormalizer;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -37,6 +39,8 @@ public class UrlService {
             "^/api/urls/([A-Za-z0-9-]{1,20})/?$"
     );
 
+    private static final Logger log = LoggerFactory.getLogger(UrlService.class);
+
     private final UrlRepository urlRepository;
     private final SecureRandom random = new SecureRandom();
 
@@ -60,8 +64,9 @@ public class UrlService {
             );
         }
 
-        Optional<Url> existing = findActiveLink(longUrl);
+        Optional<Url> existing = findActiveLink(longUrl, expirationTime);
         if (existing.isPresent()) {
+            log.info("Reused existing short link code={}", existing.get().getShortUrl());
             return new CreateResult(toResponse(existing.get()), false);
         }
 
@@ -91,9 +96,11 @@ public class UrlService {
 
         try {
             Url saved = urlRepository.save(url);
+            log.info("Created short link id={} code={} expiresAt={}",
+                    saved.getId(), saved.getShortUrl(), saved.getExpirationTime());
             return new CreateResult(toResponse(saved), true);
         } catch (DataIntegrityViolationException exception) {
-            Optional<Url> duplicate = findActiveLink(longUrl);
+            Optional<Url> duplicate = findActiveLink(longUrl, expirationTime);
             if (duplicate.isPresent()) {
                 return new CreateResult(toResponse(duplicate.get()), false);
             }
@@ -138,13 +145,18 @@ public class UrlService {
 
     @Transactional
     public String trackClick(String shortUrl) {
+        // Read the destination first, then increment with an expiry predicate.
+        // The database update is the final authority if the link expires between
+        // the read and the increment.
         Url url = findByShortUrl(shortUrl);
+        Instant now = Instant.now();
 
-        if (isExpired(url)) {
+        int updated = urlRepository.incrementClicks(url.getShortUrl(), now);
+        if (updated == 0) {
             throw new ApiException(HttpStatus.GONE, "This short link has expired.");
         }
 
-        urlRepository.incrementClicks(url.getShortUrl());
+        log.debug("Tracked redirect code={} clickCountUpdated=true", url.getShortUrl());
         return url.getLongUrl();
     }
 
@@ -175,9 +187,14 @@ public class UrlService {
         return builder.toString();
     }
 
-    private Optional<Url> findActiveLink(String longUrl) {
+    private Optional<Url> findActiveLink(String longUrl, Instant expirationTime) {
         return urlRepository
-                .findActiveByLongUrl(longUrl, Instant.now(), PageRequest.of(0, 1))
+                .findActiveByLongUrl(
+                        longUrl,
+                        expirationTime,
+                        Instant.now(),
+                        PageRequest.of(0, 1)
+                )
                 .stream()
                 .findFirst();
     }
@@ -191,8 +208,9 @@ public class UrlService {
     }
 
     private boolean isExpired(Url url) {
+        // Expiration is exclusive: a link is expired at the exact expiry instant.
         return url.getExpirationTime() != null
-                && url.getExpirationTime().isBefore(Instant.now());
+                && !url.getExpirationTime().isAfter(Instant.now());
     }
 
     private UrlResponse toResponse(Url url) {

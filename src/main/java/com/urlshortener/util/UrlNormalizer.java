@@ -70,6 +70,10 @@ public final class UrlNormalizer {
                 .append(uri.getHost().toLowerCase(Locale.ROOT));
 
         int port = uri.getPort();
+        if (port < -1 || port > 65535 || port == 0) {
+            throw new IllegalArgumentException("Enter a valid URL port.");
+        }
+
         boolean defaultPort = ("http".equals(normalizedScheme) && port == 80)
                 || ("https".equals(normalizedScheme) && port == 443);
         if (port != -1 && !defaultPort) {
