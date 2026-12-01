@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -16,6 +18,9 @@ class UrlServiceTests {
 
     @Autowired
     private UrlService urlService;
+
+    @Autowired
+    private com.urlshortener.repository.UrlRepository urlRepository;
 
     @Test
     void reusesTheExistingShortLinkForTheSameDestination() {
@@ -61,4 +66,43 @@ class UrlServiceTests {
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("already a short link");
     }
+
+    @Test
+    void doesNotCountClicksForExpiredLinks() {
+        String code = "expired" + java.util.UUID.randomUUID().toString().substring(0, 6);
+        var saved = urlRepository.save(com.urlshortener.entity.Url.builder()
+                .longUrl("https://example.com/expired-boundary")
+                .shortUrl(code)
+                .noOfClicks(0L)
+                .expirationTime(Instant.now().minusMillis(1))
+                .build());
+
+        assertThatThrownBy(() -> urlService.trackClick(code))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("expired");
+
+        assertThat(urlService.getClickStats(code).clicks()).isZero();
+        urlRepository.delete(saved);
+    }
+
+
+    @Test
+    void doesNotReuseAnActiveLinkWithADifferentExpirationPolicy() {
+        String destination = "https://example.com/different-expiry";
+        Instant expiry = Instant.now().plusSeconds(3600);
+
+        UrlService.CreateResult expiring = urlService.createShortUrl(
+                new CreateUrlRequest(destination, null, expiry)
+        );
+        UrlService.CreateResult nonExpiring = urlService.createShortUrl(
+                new CreateUrlRequest(destination, null, null)
+        );
+
+        assertThat(expiring.created()).isTrue();
+        assertThat(nonExpiring.created()).isTrue();
+        assertThat(nonExpiring.response().shortUrl())
+                .isNotEqualTo(expiring.response().shortUrl());
+        assertThat(nonExpiring.response().expirationTime()).isNull();
+    }
+
 }
