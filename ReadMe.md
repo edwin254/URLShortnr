@@ -53,11 +53,14 @@ Content-Type: application/json
 {
   "longUrl": "https://example.com/a/very/long/path",
   "customShortCode": "launch",
-  "expirationTime": "2027-01-01T12:00:00"
+  "expirationTime": "2027-01-01T12:00:00Z"
 }
 ```
 
-`customShortCode` and `expirationTime` are optional.
+`customShortCode` and `expirationTime` are optional. Expiration times are
+ISO-8601 instants in UTC. A new link returns `201 Created`; submitting a
+destination that already has an active link returns `200 OK` with the existing
+link.
 
 ```json
 {
@@ -65,10 +68,36 @@ Content-Type: application/json
   "longUrl": "https://example.com/a/very/long/path",
   "shortUrl": "launch",
   "noOfClicks": 0,
-  "expirationTime": "2027-01-01T12:00:00",
+  "expirationTime": "2027-01-01T12:00:00Z",
   "expired": false
 }
 ```
+
+### Validation and status codes
+
+Destination URLs must be absolute `http` or `https` URLs with a host and at
+most 2,048 characters. Embedded usernames and passwords are rejected. The
+scheme and host are lowercased, the default port is removed, and an empty path
+becomes `/`, so equivalent spellings share one short link.
+
+| Scenario | Status |
+| --- | --- |
+| Empty or malformed request body | `400 Bad Request` |
+| Invalid or unsupported URL | `400 Bad Request` |
+| Invalid or missing `shortUrl` lookup parameter | `400 Bad Request` |
+| Unknown short code | `404 Not Found` |
+| Expired short link | `410 Gone` |
+| Duplicate active destination | `200 OK` with the existing link |
+| Taken custom short code | `409 Conflict` |
+| Too many link creations from one IP | `429 Too Many Requests` |
+| Database unavailable | `503 Service Unavailable` |
+| Unexpected server error | `500 Internal Server Error` |
+
+Errors use the same JSON shape: `{"status": 400, "message": "..."}`.
+
+Link creation is limited to 30 requests per minute per client IP by default.
+Change the limit with `app.rate-limit.requests-per-minute` in
+`src/main/resources/application.properties`.
 
 ### Read one link
 
